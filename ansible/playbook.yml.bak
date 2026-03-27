@@ -1,0 +1,222 @@
+- name: Prepare nodes
+  hosts: all
+  become: true
+  tasks:
+    - name: Set hostname from inventory
+      hostname:
+        name: "{{ inventory_hostname }}"
+
+    - name: Install dhcp
+      apt:
+        name: isc-dhcp-client
+        state: present
+        update_cache: yes
+
+    - name: Disable DHCP routes on ens4
+      hosts: all
+      become: true
+      tasks:
+        - name: Configure dhclient for ens4
+          ansible.builtin.blockinfile:
+            path: /etc/dhcp/dhclient.conf
+            marker: "# {mark} ANSIBLE ENS4 CONFIG"
+            block: |
+              interface "ens4" {
+                  request subnet-mask, broadcast-address, time-offset, host-name;
+                  supersede domain-name-servers 10.0.2.3, 8.8.8.8;
+              }
+
+    - name: Restart DHCP
+      ansible.builtin.shell: |
+        dhclient -r ens4 || true
+        dhclient ens4
+
+    - name: Install Python (if missing)
+      raw: apt update && apt install -y python3
+      changed_when: false
+
+    - name: Disable swap
+      command: swapoff -a
+
+    - name: Remove swap from fstab
+      replace:
+        path: /etc/fstab
+        regexp: '.*swap.*'
+        replace: ''
+
+    - name: Load kernel modules config
+      copy:
+        dest: /etc/modules-load.d/k8s.conf
+        content: |
+          overlay
+          br_netfilter
+
+    - name: Load modules
+      shell: |
+        modprobe overlay
+        modprobe br_netfilter
+
+    - name: Sysctl config
+      copy:
+        dest: /etc/sysctl.d/k8s.conf
+        content: |
+          net.bridge.bridge-nf-call-iptables = 1
+          net.bridge.bridge-nf-call-ip6tables = 1
+          net.ipv4.ip_forward = 1
+
+    - name: Apply sysctl
+      command: sysctl --system
+
+    - name: Install containerd
+      apt:
+        name: containerd
+        state: present
+        update_cache: yes
+
+    - name: Create containerd config
+      shell: containerd config default > /etc/containerd/config.toml
+
+    - name: Enable SystemdCgroup
+      replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+
+    - name: Restart containerd
+      systemd:
+        name: containerd
+        state: restarted
+        enabled: true
+
+    - name: Install dependencies
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+        state: present
+        update_cache: yes
+
+    - name: Install required packages for Kubernetes repo
+      apt:
+        name:
+          - curl
+          - ca-certificates
+          - gnupg
+        state: present
+        update_cache: yes
+
+    - name: Add Kubernetes key
+      shell: |
+        mkdir -p /etc/apt/keyrings
+        curl -fsSL https://pkgs.k8s.io/core:/stable:/v1.29/deb/Release.key | gpg --batch --yes --dearmor -o /etc/apt/keyrings/kubernetes-apt-keyring.gpg
+
+    - name: Add Kubernetes repo
+      copy:
+        dest: /etc/apt/sources.list.d/kubernetes.list
+        content: |
+          deb [signed-by=/etc/apt/keyrings/kubernetes-apt-keyring.gpg] https://pkgs.k8s.io/core:/stable:/v1.29/deb/ /
+
+    - name: Install Kubernetes tools
+      apt:
+        name:
+          - kubelet
+          - kubeadm
+          - kubectl
+        state: present
+        update_cache: yes
+
+    - name: Hold packages
+      command: apt-mark hold kubelet kubeadm kubectl
+
+    - name: Install CNI plugins
+      unarchive:
+        src: https://github.com/containernetworking/plugins/releases/download/v1.5.1/cni-plugins-linux-amd64-v1.5.1.tgz
+        dest: /opt/cni/bin
+        remote_src: yes
+
+    - name: Create CNI directories
+      file:
+        path: "{{ item }}"
+        state: directory
+      loop:
+        - /opt/cni/bin
+        - /etc/cni/net.d
+
+# ---------------- MASTER ----------------
+
+- name: Init master
+  hosts: master
+  become: true
+  tasks:
+
+
+    - name: Initialize cluster
+      shell: |
+        kubeadm init --apiserver-advertise-address=$(hostname -I | awk '{print $1}') --pod-network-cidr=10.244.0.0/16
+
+    - name: Setup kubeconfig
+      shell: |
+        mkdir -p $HOME/.kube
+        cp /etc/kubernetes/admin.conf $HOME/.kube/config
+
+    - name: Install Flannel
+      become: false
+      shell: |
+        kubectl apply -f https://raw.githubusercontent.com/flannel-io/flannel/master/Documentation/kube-flannel.yml
+      environment:
+        KUBECONFIG: /etc/kubernetes/admin.conf
+      when: inventory_hostname == "master"
+
+    - name: Generate join command with cluster-internal IP
+      shell: |
+        kubeadm token create --print-join-command > /tmp/kube_join.sh
+      register: join_cmd
+      changed_when: false
+
+    - name: Ensure /tmp/kube_join.sh is readable
+      file:
+        path: /tmp/kube_join.sh
+        mode: '0644'
+
+# ---------------- WORKERS ----------------
+
+- name: Join workers
+  hosts: workers
+  become: true
+  tasks:
+
+    - name: Fetch join command from master
+      slurp:
+        src: /tmp/kube_join.sh
+      register: join_file
+      delegate_to: master
+      run_once: true
+
+    - name: Write join command locally
+      copy:
+        dest: /tmp/kube_join.sh
+        content: "{{ join_file.content | b64decode }}"
+        mode: '0700'
+
+    - name: Wait for CNI directory
+      wait_for:
+        path: /etc/cni/net.d
+        timeout: 20
+
+    - name: Reset any previous kubeadm state
+      shell: kubeadm reset -f
+      become: true
+
+    - name: Clean Kubernetes dirs
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/kubernetes
+        - /var/lib/kubelet
+        - /var/lib/etcd
+      become: true
+
+    - name: Join cluster
+      shell: /tmp/kube_join.sh --ignore-preflight-errors=all

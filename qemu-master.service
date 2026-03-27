@@ -1,0 +1,25 @@
+[Unit]
+Description=QEMU Master VM
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/qemu-system-x86_64 \
+  -enable-kvm \
+  -m 2048 \
+  -smp 2 \
+  -cpu host \
+  -hda /home/drvidjet/Work/Demin/kuber/kuber-3.2/qemu/master.qcow2 \
+  -netdev tap,id=hn0,ifname=tap-master,script=no,downscript=no,vhost=on \
+  -device virtio-net-pci,netdev=hn0,mac=52:54:00:12:34:50 \
+  -nic user,hostfwd=tcp::2222-:22 \
+  -nographic
+
+ExecStop=/usr/bin/pkill -f "qemu-system-x86_64.*master.qcow2"
+
+Restart=always
+RestartSec=5
+
+Type=simple
+
+[Install]
+WantedBy=multi-user.target
