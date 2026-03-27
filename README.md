@@ -46,6 +46,18 @@ nohup qemu-system-x86_64 \
   -cpu host \
   -hda worker1.qcow2 \
   -nic user,hostfwd=tcp::2222-:22
+  
+ssh -i ~/Work/Demin/kuber/kuber-3.2/ansible/ssh root@127.0.0.1 -p 2222
+Linux master 6.1.0-44-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.1.164-1 (2026-03-09) x86_64
+
+The programs included with the Debian GNU/Linux system are free software;
+the exact distribution terms for each program are described in the
+individual files in /usr/share/doc/*/copyright.
+
+Debian GNU/Linux comes with ABSOLUTELY NO WARRANTY, to the extent
+permitted by applicable law.
+Last login: Fri Mar 27 06:42:20 2026 from 10.0.2.2
+root@master:~# 
 ```
 
 Делаю сервисы для всех виртуалок чтобы висели в фоне в доступе
@@ -54,7 +66,7 @@ nohup qemu-system-x86_64 \
 
 [qemu-master.service](qemu-master.service)
 
-Различаться будут только порты ssh, имена и количество оперативной памяти. Раскидываю сервисы в /etc/systemd/system и запускаю. Теперь есть 5 виртуалок с доступом по ssh. Перехожу к ansible
+Различаться будут только порты ssh, имена, количество оперативной памяти. Раскидываю сервисы в /etc/systemd/system и запускаю. Теперь есть 5 виртуалок с доступом по ssh. Перехожу к ansible
 
 
 `mkdir ansible`
@@ -130,7 +142,7 @@ sudo nano /etc/dhcpd.conf
   -device virtio-net-pci,netdev=hn0,mac=52:54:00:12:34:50
 ```
 
-mac будет отличаться на одну последнюю цифру
+mac будет отличаться на одну последнюю цифру у каждой виртуалки
 
 Строчку с нат оставляю для удобства подключения по ssh. 
 Добавляю права на мост для qemu
@@ -154,3 +166,5 @@ sudo systemctl restart qemu-master qemu-worker*
 Кластер должен быть уже готов. Проверяю
 
 [nodes](/img/nodes.png)
+
+Стоит упомянуть, что моей целью была некоторая степень автоматизации помимо простого выполнения задания. На данный момент можно поднять сколько угодно виртуалок, используя этот же шаблон действий и тот же самый плейбук ansible, и все они появятся в итоге в кластере кубера. Я бы мог добиться большей автоматизации, если бы использовал например proxmox, но все же решил ограничиться qemu, чтобы слишком сильно не переусложнять и так усложненную мной задачу.
